@@ -53,7 +53,7 @@ async function check(path, extension) {
     assert.ok(contracts.includes(extension.contract), `${path}: contract ${extension.contract}`);
     for (let instance = 0; instance < 2; instance++) {
         const exports = await extension.instantiate(imports);
-        for (const name of ['taskExecution', 'scalarFunction', 'tableFunction']) {
+        for (const name of ['taskExecution', 'scalarFunction', 'tableFunction', 'federationDriverFunction']) {
             assert.equal(typeof exports[name], 'object', `${path}: ${name}`);
         }
         assert.equal(typeof exports.tableFunction.Planner, 'function', `${path}: tableFunction.Planner`);

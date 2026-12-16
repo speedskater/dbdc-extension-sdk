@@ -30,12 +30,13 @@ contract() {
 }
 
 current=
-declare -A versions=()
+# The Bash shipped with macOS supports indexed arrays.
+folders=()
 for file in "$@"; do
     case "$file" in
         */spec/released/*/runtime/runtime.wit | spec/released/*/runtime/runtime.wit)
             folder=${file%/runtime/runtime.wit}
-            versions[${folder##*/}]=$folder
+            folders+=("$folder")
             ;;
         */spec/current/runtime/runtime.wit | spec/current/runtime/runtime.wit)
             current=${file%/runtime/runtime.wit}
@@ -55,10 +56,10 @@ done
     echo
     echo '/// The released versions, from spec/released/<version>/, oldest first.'
     echo 'pub const RELEASED: &[(&str, Spec)] = &['
-    for version in $(printf '%s\n' "${!versions[@]}" | sort -V); do
-        printf '("%s", ' "$version"
-        contract "${versions[$version]}"
+    while IFS= read -r folder; do
+        printf '("%s", ' "${folder##*/}"
+        contract "$folder"
         echo '),'
-    done
+    done < <(printf '%s\n' "${folders[@]}" | sort -V)
     echo '];'
 } > "$output"

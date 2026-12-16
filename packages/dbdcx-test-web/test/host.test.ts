@@ -28,6 +28,12 @@ describe('the browser', () => {
 });
 
 describe('the host module', () => {
+    it('runs a federation driver and forwards its Arrow result', async () => {
+        const run = await host.run<RunSummary>('runDriver', { extension: extension('simple'), base, instances: 1 });
+        assertEqual(run.values, [[42]], 'the server received the rendered SQL');
+        assertEqual(run.liveResources, 0, 'the host dropped the driver resources');
+    });
+
     it('runs the same call on one instance worker or on several', async () => {
         const pages = 24;
         const parallelism = 8;

@@ -165,3 +165,52 @@ fn a_function_is_only_in_the_interface_of_its_kind() {
     describe(Kind::Table, &table).unwrap();
     describe(Kind::Scalar, &scalar).unwrap();
 }
+
+#[test]
+fn one_driver_describes_two_sources_and_executes_one_fragment() {
+    use dbdcx_test_core::functions::{DriverServer, driver_metadata};
+    use dbdcx_test_core::scheduler::Options;
+
+    const SQL: &str = "SELECT t.value FROM public.t t JOIN (SELECT 42 AS value) q ON t.value = q.value";
+    let remote = DriverServer(SQL);
+    let runtime = load("simple", RuntimeOptions::default());
+    let pool = Pool::new(&runtime, 1).unwrap();
+    let options = Options {
+        kind: Kind::FederationDriver,
+        parallelism: 1,
+        ..Default::default()
+    };
+    let target = [("connection-url", "http://mock/query")];
+    let table = driver_metadata(Some("t"), None, &[target[0], ("schema", "public")], false);
+    let query = driver_metadata(None, Some("SELECT 42 AS value"), &target, false);
+    let description = pool.plan(&remote, &table, &options).unwrap();
+    assert_eq!(description.columns, ["value"]);
+    let driver = description.federation.as_ref().unwrap();
+    assert_eq!(driver.dialect, "hyper");
+    assert_eq!(driver.target_properties, ["connection-url"]);
+    assert_eq!(driver.database, None);
+    assert_eq!(driver.schema.as_deref(), Some("public"));
+    assert_eq!(driver.table.as_deref(), Some("t"));
+    assert_eq!(driver.native_types.as_ref().unwrap(), &["BIGINT"]);
+    let raw = pool.plan(&remote, &query, &options).unwrap().federation.unwrap();
+    assert_eq!(raw.dialect, driver.dialect);
+    assert_eq!(raw.target_properties, driver.target_properties);
+    assert_eq!(raw.table, None);
+    assert_eq!(raw.native_types, None);
+    let fragment = driver_metadata(None, Some(SQL), &target, true);
+    let run = pool.run_planned(&remote, description, &fragment, &options).unwrap();
+    assert_eq!(run.tasks, 1);
+    assert_eq!(outputs(&run.outputs), [("value".into(), vec![Some(42)])]);
+}
+
+#[test]
+fn a_driver_uses_the_shared_metadata_parser() {
+    let runtime = load("simple", RuntimeOptions::default());
+    let mut owner = runtime.instance().unwrap();
+    let kind = Kind::FederationDriver;
+    for create in [Create::Planner(kind, vec![0]), Create::Executor(kind, vec![0])] {
+        let handle = owner.create(create).unwrap();
+        let error = owner.start(handle).unwrap_err();
+        assert!(error.to_string().contains("invalid metadata"), "{error:?}");
+    }
+}

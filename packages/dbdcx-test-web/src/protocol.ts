@@ -23,7 +23,7 @@ export const enum Outcome {
 
 /// A resource of the extension that the host creates.
 export type Create =
-    | { resource: 'planner' | 'executor'; kind: 'scalar' | 'table'; bytes: Uint8Array }
+    | { resource: 'planner' | 'executor'; kind: 'scalar' | 'table' | 'federationDriver'; bytes: Uint8Array }
     | { resource: 'worker' | 'morsel-generator'; body: number; bytes: Uint8Array };
 
 export type ToInstance =

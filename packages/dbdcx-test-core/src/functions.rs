@@ -1,6 +1,7 @@
 //! The functions capability from the host side: the interfaces (spec/current/functions/functions.wit), metadata and
 //! descriptions.
 
+use std::pin::Pin;
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchOptions, StringArray};
@@ -13,7 +14,7 @@ use flatbuffers::FlatBufferBuilder;
 
 use crate::execution::Task;
 use crate::types::Wait;
-use crate::{Error, ExternalSourceFile, Result};
+use crate::{Error, ExternalSourceFile, HttpRequest, HttpResponse, Result, Transport};
 
 /// Where a call is. A call that failed is an error.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +47,60 @@ pub enum Kind {
     Scalar,
     #[default]
     Table,
+    FederationDriver,
+}
+
+/// The test server returns a batch only for the expected rendered SQL.
+pub struct DriverServer(pub &'static str);
+
+impl Transport for DriverServer {
+    fn send(&self, request: HttpRequest) -> Pin<Box<dyn Future<Output = HttpResponse>>> {
+        let matches =
+            request.method == "POST" && request.url == "http://mock/query" && request.body == self.0.as_bytes();
+        Box::pin(async move {
+            if matches {
+                HttpResponse {
+                    status: 200,
+                    body: batch(&[42]).unwrap(),
+                    ..Default::default()
+                }
+            } else {
+                HttpResponse {
+                    status: 400,
+                    ..Default::default()
+                }
+            }
+        })
+    }
+}
+
+/// The test driver describes a source or executes a fragment with a single BigInt output.
+pub fn driver_metadata(
+    table: Option<&str>,
+    sql: Option<&str>,
+    properties: &[(&str, &str)],
+    executing: bool,
+) -> Vec<u8> {
+    let mut driver = fb::FederationMetadataT::default();
+    driver.table_name = table.map(str::to_owned);
+    driver.sql = sql.map(str::to_owned);
+    driver.properties = Some(
+        properties
+            .iter()
+            .map(|(key, value)| {
+                let mut property = fb::PropertyT::default();
+                property.key = (*key).into();
+                property.value = Some((*value).into());
+                property
+            })
+            .collect(),
+    );
+    let mut metadata = fb::MetadataT::default();
+    metadata.federation = Some(Box::new(driver));
+    if executing {
+        metadata.result_schema = Some(stream(&input_schema(), None).unwrap());
+    }
+    encode_metadata(&metadata)
 }
 
 /// The metadata of a call site: the selector and settings that are integers, as their text.
@@ -276,6 +331,17 @@ pub struct Input {
     pub serial: bool,
 }
 
+/// The parts of the remote source used by the driver tests.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Federation {
+    pub dialect: String,
+    pub target_properties: Vec<String>,
+    pub database: Option<String>,
+    pub schema: Option<String>,
+    pub table: Option<String>,
+    pub native_types: Option<Vec<String>>,
+}
+
 /// What the test hosts use of the `Description` that `describe` returns.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Description {
@@ -285,6 +351,7 @@ pub struct Description {
     pub types: Vec<Option<String>>,
     pub inputs: Vec<Input>,
     pub plan_data: Option<Vec<u8>>,
+    pub federation: Option<Federation>,
 }
 
 pub fn parse_description(bytes: &[u8]) -> Result<Description> {
@@ -317,6 +384,18 @@ pub fn parse_description(bytes: &[u8]) -> Result<Description> {
             .iter()
             .map(|f| f.metadata().get("dbdcx:type").cloned())
             .collect(),
+        federation: description.federation().map(|driver| {
+            let driver = driver.unpack();
+            let name = driver.qualified_name.unwrap_or_default();
+            Federation {
+                dialect: driver.dialect,
+                target_properties: driver.target_properties,
+                database: name.database,
+                schema: name.schema,
+                table: name.table,
+                native_types: driver.native_types,
+            }
+        }),
         plan_data: description.plan_data().map(|bytes| bytes.bytes().to_vec()),
     })
 }

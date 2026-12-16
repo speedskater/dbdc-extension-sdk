@@ -18,7 +18,7 @@
 #include "dbdcx/log.h"
 #include "dbdcx/model.h"
 
-/// The functions capability: scalar and table functions (functions contract).
+/// Scalar functions, table functions and federation drivers.
 ///
 /// A table function is a class with two static functions, registered with `DBDCX_TABLE`:
 ///
@@ -364,7 +364,7 @@ template <ScalarFunctionType S> TaskGenerator run_scalar(const Metadata& metadat
 struct Registration {
     const char* name;
     /// Which of the interfaces it has
-    bool is_scalar;
+    runtime::FunctionKind kind;
     Future<Description> (*describe_call)(const Metadata&, const HostContext&);
     TaskGenerator (*run)(const Metadata&, Scheduler&);
     const Registration* next = std::exchange(first(), this);
@@ -372,10 +372,16 @@ struct Registration {
     static const Registration*& first();
 };
 
-template <TableFunction F> Registration table(const char* name) { return {name, false, F::describe_call, F::run}; }
+template <TableFunction F> Registration table(const char* name) {
+    return {name, runtime::FunctionKind::Table, F::describe_call, F::run};
+}
+
+template <TableFunction F> Registration federation_driver() {
+    return {"driver", runtime::FunctionKind::FederationDriver, F::describe_call, F::run};
+}
 
 template <ScalarFunctionType S> Registration scalar(const char* name) {
-    return {name, true, S::describe_call, run_scalar<S>};
+    return {name, runtime::FunctionKind::Scalar, S::describe_call, run_scalar<S>};
 }
 
 #define DBDCX_CONCAT_(a, b) a##b
@@ -400,3 +406,9 @@ template <ScalarFunctionType S> Registration scalar(const char* name) {
     [[maybe_unused]] static const ::dbdcx::detail::Registration DBDCX_CONCAT(dbdcx_, __LINE__) = \
         ::dbdcx::detail::scalar<__VA_ARGS__>(name);                                              \
     DBDCX_REGISTERED("scalar", name)
+
+/// Registers the component's single federation driver. It implements the table function API without inputs.
+#define DBDCX_FEDERATION_DRIVER(...)                                                             \
+    [[maybe_unused]] static const ::dbdcx::detail::Registration DBDCX_CONCAT(dbdcx_, __LINE__) = \
+        ::dbdcx::detail::federation_driver<__VA_ARGS__>();                                       \
+    DBDCX_REGISTERED("federation_driver", "driver")

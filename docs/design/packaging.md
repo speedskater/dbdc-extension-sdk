@@ -13,7 +13,7 @@ xlsx.wasm                         a component: the extension
 ├── section "dbdcx-manifest"      a FlatBuffer: id, title, description, version, capabilities, settings, functions with
 │                                 their kind and description, examples
 ├── imports                       dbdcx:runtime/tasks, http, …, dbdcx:functions/execution, and WASI 0.2
-├── exports                       dbdcx:runtime/task-execution, dbdcx:functions/scalar-function, table-function
+├── exports                       dbdcx:runtime/task-execution, dbdcx:functions/scalar-function, table-function, federation-driver-function (draft)
 └── core modules                  the module that the language built, and those of the WASI adapter
 ```
 
@@ -75,7 +75,8 @@ statements = [
 ]
 ```
 
-An example names the `kind` of its function only if a scalar and a table function have its name. Descriptions and
+The draft contract allows a single [federation driver](../../README.md#federation-drivers) with kind
+`federation_driver` and name `driver`. An example needs the `kind` only if several functions share its name. Descriptions and
 statements lose the indentation that their lines have in common, so multi-line SQL keeps only its own indentation.
 `bazel run @dbdcx//packages/dbdcx-manifest:manifest -- print <file>` prints the manifest of an extension as JSON.
 

@@ -171,8 +171,45 @@ struct Integers {
     }
 };
 
+/// A test server accepts the rendered SQL and replies with one Arrow batch.
+struct Driver {
+    static Future<Description> describe_call(const Metadata& metadata, const HostContext&) {
+        auto description = co_await Description::from_fields({{"value", NANOARROW_TYPE_INT64, false}});
+        FederationDescription driver{"hyper", {"connection-url"}};
+        if (auto table = metadata.table_name()) {
+            driver.qualified_name = QualifiedName{.schema = "public", .table = std::string(*table)};
+            driver.native_types = {"BIGINT"};
+        }
+        description.federation = std::move(driver);
+        co_return description;
+    }
+
+    static TaskGenerator run(const Metadata& metadata, Scheduler& scheduler) {
+        auto url = metadata.property("connection-url");
+        if (!url) {
+            co_await fail("missing connection-url");
+        }
+        auto sql = metadata.sql();
+        if (!sql) {
+            co_await fail("missing SQL");
+        }
+        auto response =
+            co_await scheduler.http({.method = "POST", .url = std::string(*url), .body = std::string(*sql)});
+        if (response.status != 200) {
+            co_await fail("remote query failed");
+        }
+        co_yield Task(emit).constant_state(response.body).produces_output();
+    }
+
+    static Future<Buffer> emit(const Buffer& stream, Worker& worker) {
+        co_await worker.emit_stream(stream);
+        co_return Buffer();
+    }
+};
+
 }  // namespace
 
+DBDCX_FEDERATION_DRIVER(Driver)
 DBDCX_SCALAR("double", Double)
 DBDCX_SCALAR("page_length", PageLength)
 DBDCX_SCALAR("batch_number", BatchNumber)

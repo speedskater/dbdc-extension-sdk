@@ -87,7 +87,11 @@ impl Engine for WebEngine {
 
     fn create(&self, instance: usize, create: Create) -> Call<'_, Handle> {
         let object = Object::new();
-        let kind = |kind| if kind == Kind::Scalar { "scalar" } else { "table" };
+        let kind = |kind| match kind {
+            Kind::Scalar => "scalar",
+            Kind::Table => "table",
+            Kind::FederationDriver => "federationDriver",
+        };
         let (resource, bytes) = match create {
             Create::Planner(of, metadata) => {
                 set(&object, "kind", kind(of));
@@ -304,6 +308,30 @@ fn input_batches(inputs: &Array) -> dbdcx_test_core::Result<Vec<Vec<Vec<u8>>>> {
         .iter()
         .map(|batches| Array::from(&batches).iter().map(batch).collect())
         .collect()
+}
+
+/// Plans a table and executes its rendered SQL with the same test server as the native host.
+#[wasm_bindgen(js_name = runDriver)]
+pub fn run_driver(js: JsEngine) -> Promise {
+    future_to_promise(async move {
+        let engine = begin(&js);
+        let options = Options {
+            kind: Kind::FederationDriver,
+            parallelism: 1,
+            ..Default::default()
+        };
+        let target = [("connection-url", "http://mock/query")];
+        let table = functions::driver_metadata(Some("t"), None, &target, false);
+        let server = functions::DriverServer("SELECT value FROM public.t");
+        let description = scheduler::plan_call_site(engine.host(&server), &table, &options)
+            .await
+            .map_err(to_js)?;
+        let fragment = functions::driver_metadata(None, Some(server.0), &target, true);
+        let run = scheduler::run_planned(engine.host(&server), description, &fragment, &options)
+            .await
+            .map_err(to_js)?;
+        Ok(summarize(&engine, &run).into())
+    })
 }
 
 /// Runs a scalar or table function with integer settings (`{name: value}`) and table inputs (arrays of batches, which

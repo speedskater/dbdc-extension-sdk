@@ -1,4 +1,4 @@
-//! The functions capability: scalar and table functions (functions contract).
+//! Scalar functions, table functions and federation drivers.
 //!
 //! Authors implement [`ScalarFunction`] or [`Function`] and register the type with [`export!`](crate::export). A table
 //! function is one coroutine, [`Function::run`], which schedules one task after the other. A task is work that any number
@@ -101,8 +101,12 @@ use std::rc::Rc;
 
 use arrow_array::RecordBatch;
 use arrow_buffer::Buffer;
+use dbdcx_schemas::runtime::FunctionKind;
 
-pub use model::{Description, InputDescriptor, InputMode, Metadata, MetricDescriptor, MetricKind, Unit, read_batch};
+pub use model::{
+    Description, FederationDescription, InputDescriptor, InputMode, Metadata, MetricDescriptor, MetricKind,
+    QualifiedName, Unit, read_batch,
+};
 pub use scalar::ScalarFunction;
 pub use tasks::{MorselGenerator, Scheduler, Task};
 
@@ -337,17 +341,25 @@ impl DerefMut for Worker {
 pub struct Registration {
     name: &'static str,
     /// Which of the interfaces it has
-    scalar: bool,
+    kind: FunctionKind,
     describe_call: fn(Metadata) -> Operation<Description>,
     run: fn(Metadata, Scheduler) -> Operation<()>,
 }
 
 impl Registration {
+    /// The component's single federation driver.
+    pub const fn federation_driver<F: Function>() -> Self {
+        Self {
+            kind: FunctionKind::FederationDriver,
+            ..Self::table::<F>("driver")
+        }
+    }
+
     /// A table function.
     pub const fn table<F: Function>(name: &'static str) -> Self {
         Self {
             name,
-            scalar: false,
+            kind: FunctionKind::Table,
             describe_call: |metadata| {
                 Box::pin(async move { F::describe_call(&metadata, &HostContext::default()).await })
             },
@@ -365,7 +377,7 @@ impl Registration {
     pub const fn scalar<S: ScalarFunction>(name: &'static str) -> Self {
         Self {
             name,
-            scalar: true,
+            kind: FunctionKind::Scalar,
             describe_call: |metadata| {
                 Box::pin(async move { S::describe_call(&metadata, &HostContext::default()).await })
             },
@@ -407,18 +419,21 @@ pub const fn registered<const N: usize>(text: &str) -> [u8; N] {
 /// dbdcx::export! {
 ///     scalar "double" => Double,     // ScalarFunction
 ///     table "enrich" => Enrich,      // Function
+///     federation_driver => Driver,   // Function without table inputs
 /// }
 /// ```
 #[macro_export]
 macro_rules! export {
-    ($($kind:ident $name:literal => $function:ty),* $(,)?) => {
+    (@line federation_driver) => { "federation_driver driver\n" };
+    (@line $kind:ident $name:literal) => { concat!(stringify!($kind), " ", $name, "\n") };
+    ($($kind:ident $($name:literal)? => $function:ty),* $(,)?) => {
         const _: () = {
             struct Extension;
 
             impl $crate::functions::Extension for Extension {
                 fn functions() -> &'static [$crate::functions::Registration] {
                     static FUNCTIONS: &[$crate::functions::Registration] = &[
-                        $($crate::functions::Registration::$kind::<$function>($name)),*
+                        $($crate::functions::Registration::$kind::<$function>($($name)?)),*
                     ];
                     FUNCTIONS
                 }
@@ -428,7 +443,7 @@ macro_rules! export {
 
             // The functions as lines `<kind> <name>` in the custom section `dbdcx-registered` of the module, which the
             // build checks against the functions of the manifest
-            const REGISTERED: &str = concat!($(stringify!($kind), " ", $name, "\n"),*);
+            const REGISTERED: &str = concat!($($crate::export!(@line $kind $($name)?)),*);
             #[used]
             #[unsafe(link_section = "dbdcx-registered")]
             static REGISTERED_SECTION: [u8; REGISTERED.len()] = $crate::functions::registered(REGISTERED);

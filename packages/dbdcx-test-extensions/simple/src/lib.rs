@@ -7,8 +7,8 @@ use arrow_schema::{DataType, Field, Schema};
 use dbdcx::Error;
 use dbdcx::arrow_buffer::Buffer;
 use dbdcx::functions::{
-    Description, Function, HostContext, InputDescriptor, Metadata, MetricDescriptor, MetricKind, Reporter,
-    ScalarFunction, Scheduler, Task, Unit, Worker,
+    Description, FederationDescription, Function, HostContext, InputDescriptor, Metadata, MetricDescriptor, MetricKind,
+    QualifiedName, Reporter, ScalarFunction, Scheduler, Task, Unit, Worker,
 };
 use dbdcx_test_extension_common::{fetch_page, from_bytes, setting, to_bytes};
 
@@ -185,7 +185,61 @@ async fn emit_integers(_: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error
     Ok(Vec::new())
 }
 
+/// A test server accepts the rendered SQL and replies with one Arrow batch.
+struct Driver;
+
+impl Function for Driver {
+    async fn describe_call(metadata: &Metadata, _: &HostContext) -> Result<Description, Error> {
+        let mut description = Description::from_schema(&Integers::schema())?;
+        let mut driver = FederationDescription {
+            dialect: "hyper".into(),
+            target_properties: vec!["connection-url".into()],
+            ..Default::default()
+        };
+        if let Some(table) = metadata.table_name() {
+            driver.qualified_name = Some(QualifiedName {
+                schema: Some("public".into()),
+                table: table.into(),
+                ..Default::default()
+            });
+            driver.native_types.push("BIGINT".into());
+        }
+        description.federation = Some(driver);
+        Ok(description)
+    }
+
+    async fn run(metadata: &Metadata, scheduler: &mut Scheduler) -> Result<(), Error> {
+        let request = dbdcx::runtime::http::Request {
+            method: "POST".into(),
+            url: metadata
+                .property("connection-url")
+                .ok_or_else(|| Error::new("missing connection-url"))?
+                .into(),
+            body: metadata
+                .sql()
+                .ok_or_else(|| Error::new("missing SQL"))?
+                .as_bytes()
+                .to_vec(),
+            ..Default::default()
+        };
+        let response = scheduler.http(request).await?;
+        if response.status != 200 {
+            return Err(Error::new("remote query failed"));
+        }
+        scheduler
+            .schedule_task(Task::new(emit).constant_state(response.body).produces_output())
+            .await?;
+        Ok(())
+    }
+}
+
+async fn emit(stream: &Buffer, worker: &mut Worker) -> Result<Vec<u8>, Error> {
+    worker.emit_stream(stream.to_vec()).await?;
+    Ok(Vec::new())
+}
+
 dbdcx::export! {
+    federation_driver => Driver,
     scalar "double" => Double,
     scalar "page_length" => PageLength,
     scalar "batch_number" => BatchNumber,

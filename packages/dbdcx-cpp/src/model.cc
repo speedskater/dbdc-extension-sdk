@@ -35,6 +35,27 @@ Result<Description> Description::from_schema(const ArrowSchema* schema) {
 
 Result<Description> Description::scalar(ArrowType result) { return from_fields({{detail::RESULT, result}}); }
 
+namespace {
+
+flatbuffers::Offset<functions::FederationDescription> encode_driver(flatbuffers::FlatBufferBuilder& builder,
+                                                                    const FederationDescription& driver) {
+    flatbuffers::Offset<functions::QualifiedName> name;
+    flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<flatbuffers::String>>> types;
+    if (driver.qualified_name) {
+        const auto& q = *driver.qualified_name;
+        name = functions::CreateQualifiedName(builder, q.database ? builder.CreateString(*q.database) : 0,
+                                              q.schema ? builder.CreateString(*q.schema) : 0,
+                                              builder.CreateString(q.table));
+    }
+    if (driver.qualified_name || !driver.native_types.empty()) {
+        types = builder.CreateVectorOfStrings(driver.native_types);
+    }
+    return functions::CreateFederationDescription(builder, builder.CreateString(driver.dialect),
+                                                  builder.CreateVectorOfStrings(driver.target_properties), name, types);
+}
+
+}  // namespace
+
 Buffer detail::encode(const Description& description) {
     flatbuffers::FlatBufferBuilder builder;
     auto schema = builder.CreateVector(description.schema.data(), description.schema.size());
@@ -54,8 +75,9 @@ Buffer detail::encode(const Description& description) {
     if (description.plan_data) {
         plan_data = builder.CreateVector(description.plan_data->data(), description.plan_data->size());
     }
-    builder.Finish(
-        functions::CreateDescription(builder, schema, inputs_vector, metrics_vector, plan_data, description.progress));
+    auto federation = description.federation ? encode_driver(builder, *description.federation) : 0;
+    builder.Finish(functions::CreateDescription(builder, schema, inputs_vector, metrics_vector, plan_data,
+                                                description.progress, federation));
     return std::vector<uint8_t>(builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize());
 }
 
@@ -63,6 +85,39 @@ Result<Metadata> Metadata::parse(Buffer bytes) {
     flatbuffers::Verifier verifier(bytes.data(), bytes.size());
     if (!functions::VerifyMetadataBuffer(verifier)) return fail("invalid metadata");
     return Metadata(std::move(bytes));
+}
+
+std::optional<std::string_view> Metadata::table_name() const {
+    const auto* driver = root()->federation();
+    if (!driver || !driver->table_name()) {
+        return std::nullopt;
+    }
+    return driver->table_name()->string_view();
+}
+
+std::optional<std::string_view> Metadata::sql() const {
+    const auto* driver = root()->federation();
+    if (!driver || !driver->sql()) {
+        return std::nullopt;
+    }
+    return driver->sql()->string_view();
+}
+
+std::optional<std::string_view> Metadata::property(std::string_view key) const {
+    const auto* driver = root()->federation();
+    if (driver && driver->properties()) {
+        for (const auto* p : *driver->properties()) {
+            if (p->key()->string_view() == key && p->value()) {
+                return p->value()->string_view();
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<Buffer> Metadata::result_schema() const {
+    const auto* schema = root()->result_schema();
+    return schema ? std::optional(part(bytes_, *schema)) : std::nullopt;
 }
 
 std::string_view Metadata::name() const { return root()->name() ? root()->name()->string_view() : std::string_view(); }

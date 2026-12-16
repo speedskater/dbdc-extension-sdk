@@ -1,5 +1,4 @@
-// The interfaces that every extension exports: `scalar-function`, `table-function` and `task-execution`. Destroying a
-// resource cancels its call.
+// The function and task interfaces that every extension exports. Destroying a resource cancels its call.
 
 #include <cstdlib>
 #include <cstring>
@@ -16,6 +15,7 @@
 namespace dbdcx {
 namespace {
 
+using runtime::FunctionKind;
 using Waits = decltype(dbdcx_functions_types_described_t::val.waiting);
 
 /// What a result owns is freed by `cabi_post_…` with `free`.
@@ -40,15 +40,30 @@ bindings_string_t lower_error(const Error& error) {
 }
 
 /// The metadata of a call and the function that it names.
-Result<std::pair<Metadata, const detail::Registration*>> find_function(Buffer bytes, bool is_scalar) {
+Result<std::pair<Metadata, const detail::Registration*>> find_function(Buffer bytes, FunctionKind kind) {
     auto metadata = Metadata::parse(std::move(bytes));
     if (!metadata) return std::unexpected(std::move(metadata.error()));
+    const detail::Registration* driver = nullptr;
     for (const auto* function = detail::Registration::first(); function; function = function->next) {
-        if (function->is_scalar == is_scalar && function->name == metadata->name()) {
+        if (function->kind != kind) {
+            continue;
+        }
+        if (kind == FunctionKind::FederationDriver) {
+            if (driver) {
+                return fail("multiple federation drivers registered");
+            }
+            driver = function;
+        } else if (function->name == metadata->name()) {
             return std::pair(std::move(*metadata), function);
         }
     }
-    return fail(std::string("no ") + (is_scalar ? "scalar" : "table") + " function named \"" +
+    if (driver) {
+        return std::pair(std::move(*metadata), driver);
+    }
+    if (kind == FunctionKind::FederationDriver) {
+        return fail("no federation driver registered");
+    }
+    return fail(std::string("no ") + (kind == FunctionKind::Scalar ? "scalar" : "table") + " function named \"" +
                 std::string(metadata->name()) + "\"");
 }
 
@@ -97,7 +112,7 @@ struct TaskLowering {
 
 namespace {
 
-template <bool IS_SCALAR> class Planner {
+template <FunctionKind Kind> class Planner {
    public:
     explicit Planner(Buffer metadata) : metadata_(std::move(metadata)) {}
 
@@ -106,7 +121,7 @@ template <bool IS_SCALAR> class Planner {
 
    private:
     static Future<Buffer> describe_call(Buffer bytes) {
-        auto [metadata, function] = co_await find_function(std::move(bytes), IS_SCALAR);
+        auto [metadata, function] = co_await find_function(std::move(bytes), Kind);
         HostContext cx;
         co_return detail::encode(co_await function->describe_call(metadata, cx));
     }
@@ -128,7 +143,7 @@ template <bool IS_SCALAR> class Planner {
     detail::Call<Buffer> call_;
 };
 
-template <bool IS_SCALAR> class Executor {
+template <FunctionKind Kind> class Executor {
    public:
     explicit Executor(Buffer metadata) : metadata_(std::move(metadata)) {}
 
@@ -141,7 +156,7 @@ template <bool IS_SCALAR> class Executor {
 
    private:
     static Future<void> run(Buffer bytes, Scheduler& scheduler) {
-        auto [metadata, function] = co_await find_function(std::move(bytes), IS_SCALAR);
+        auto [metadata, function] = co_await find_function(std::move(bytes), Kind);
         co_await function->run(metadata, scheduler);
         scheduler.report();
     }
@@ -296,12 +311,12 @@ void exports_dbdcx_runtime_task_execution_morsel_generator_destructor(
 
 }  // extern "C"
 
-/// Both kinds of functions have the same interface.
-#define DBDCX_EXPORT_KIND(KIND, IS_SCALAR)                                                                             \
-    struct exports_dbdcx_functions_##KIND##_planner_t : dbdcx::Planner<IS_SCALAR> {                                    \
+/// All function kinds have the same interface.
+#define DBDCX_EXPORT_KIND(KIND, FUNCTION_KIND)                                                                         \
+    struct exports_dbdcx_functions_##KIND##_planner_t : dbdcx::Planner<FUNCTION_KIND> {                                \
         using Planner::Planner;                                                                                        \
     };                                                                                                                 \
-    struct exports_dbdcx_functions_##KIND##_executor_t : dbdcx::Executor<IS_SCALAR> {                                  \
+    struct exports_dbdcx_functions_##KIND##_executor_t : dbdcx::Executor<FUNCTION_KIND> {                              \
         using Executor::Executor;                                                                                      \
     };                                                                                                                 \
     extern "C" {                                                                                                       \
@@ -339,5 +354,6 @@ void exports_dbdcx_runtime_task_execution_morsel_generator_destructor(
     }                                                                                                                  \
     }
 
-DBDCX_EXPORT_KIND(scalar_function, true)
-DBDCX_EXPORT_KIND(table_function, false)
+DBDCX_EXPORT_KIND(scalar_function, dbdcx::runtime::FunctionKind::Scalar)
+DBDCX_EXPORT_KIND(table_function, dbdcx::runtime::FunctionKind::Table)
+DBDCX_EXPORT_KIND(federation_driver_function, dbdcx::runtime::FunctionKind::FederationDriver)

@@ -38,6 +38,20 @@ struct MetricDescriptor {
     functions::MetricKind kind;
 };
 
+/// Unquoted identifier components. Omit unused qualifiers.
+struct QualifiedName {
+    std::optional<std::string> database = {};
+    std::optional<std::string> schema = {};
+    std::string table;
+};
+
+struct FederationDescription {
+    std::string dialect;
+    std::vector<std::string> target_properties;
+    std::optional<QualifiedName> qualified_name = {};
+    std::vector<std::string> native_types = {};
+};
+
 /// The result of planning a call: the output schema, how each input is consumed, the metrics and plan data.
 struct Description {
     /// Schema-only Arrow IPC stream of the output.
@@ -50,6 +64,8 @@ struct Description {
     /// What the execution needs of planning, for `Metadata::plan_data`, e.g. the columns that were inferred. It may be
     /// cached with the plan and used in other runtimes of the same extension version: no handles or bindings.
     std::optional<Buffer> plan_data = {};
+    /// Required for drivers. Only tables have a qualified name and native column types.
+    std::optional<FederationDescription> federation = {};
 
     /// A description with these output columns, without table inputs, metrics and plan data.
     static Result<Description> from_fields(const std::vector<Field>& columns);
@@ -70,6 +86,13 @@ class Metadata {
     const functions::Metadata* root() const { return functions::GetMetadata(bytes_.data()); }
     /// E.g. for the state of a task, see `parse`.
     const Buffer& bytes() const { return bytes_; }
+
+    /// Driver arguments. A planner receives a table name or raw SQL. An executor receives the final SQL.
+    std::optional<std::string_view> table_name() const;
+    std::optional<std::string_view> sql() const;
+    std::optional<std::string_view> property(std::string_view key) const;
+    /// The expected Arrow schema of the optimized fragment.
+    std::optional<Buffer> result_schema() const;
 
     /// The selector of the implementation.
     std::string_view name() const;

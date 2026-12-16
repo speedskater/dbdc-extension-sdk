@@ -221,9 +221,10 @@ impl Instance {
 
     pub async fn create_async(&mut self, create: Create) -> Result<Handle> {
         let (store, extension) = (&mut self.store, &self.extension);
-        let (scalar, table) = (
+        let (scalar, table, driver) = (
             extension.dbdcx_functions_scalar_function(),
             extension.dbdcx_functions_table_function(),
+            extension.dbdcx_functions_federation_driver_function(),
         );
         let resource = match create {
             Create::Planner(kind, metadata) => Resource::Planner(
@@ -231,6 +232,7 @@ impl Instance {
                 match kind {
                     Kind::Scalar => scalar.planner().call_constructor(store, &metadata).await?,
                     Kind::Table => table.planner().call_constructor(store, &metadata).await?,
+                    Kind::FederationDriver => driver.planner().call_constructor(store, &metadata).await?,
                 },
             ),
             Create::Executor(kind, metadata) => Resource::Executor(
@@ -238,6 +240,7 @@ impl Instance {
                 match kind {
                     Kind::Scalar => scalar.executor().call_constructor(store, &metadata).await?,
                     Kind::Table => table.executor().call_constructor(store, &metadata).await?,
+                    Kind::FederationDriver => driver.executor().call_constructor(store, &metadata).await?,
                 },
             ),
             Create::Worker(body, state) => {
@@ -272,22 +275,27 @@ impl Instance {
     async fn call_async(&mut self, handle: Handle, resume: bool) -> Result<Status> {
         self.store.data().yield_flag.store(false, Ordering::Relaxed);
         let (store, extension) = (&mut self.store, &self.extension);
-        let (scalar, table) = (
+        let (scalar, table, driver) = (
             extension.dbdcx_functions_scalar_function(),
             extension.dbdcx_functions_table_function(),
+            extension.dbdcx_functions_federation_driver_function(),
         );
         let status = match self.resources.get(handle.0 as usize).copied().flatten() {
             Some(Resource::Planner(kind, planner)) => convert::described(match (kind, resume) {
                 (Kind::Scalar, true) => scalar.planner().call_describe_resume(store, planner).await?,
                 (Kind::Scalar, false) => scalar.planner().call_describe(store, planner).await?,
                 (Kind::Table, true) => table.planner().call_describe_resume(store, planner).await?,
+                (Kind::FederationDriver, true) => driver.planner().call_describe_resume(store, planner).await?,
                 (Kind::Table, false) => table.planner().call_describe(store, planner).await?,
+                (Kind::FederationDriver, false) => driver.planner().call_describe(store, planner).await?,
             }),
             Some(Resource::Executor(kind, executor)) => convert::run_result(match (kind, resume) {
                 (Kind::Scalar, true) => scalar.executor().call_run_resume(store, executor).await?,
                 (Kind::Scalar, false) => scalar.executor().call_run(store, executor).await?,
                 (Kind::Table, true) => table.executor().call_run_resume(store, executor).await?,
+                (Kind::FederationDriver, true) => driver.executor().call_run_resume(store, executor).await?,
                 (Kind::Table, false) => table.executor().call_run(store, executor).await?,
+                (Kind::FederationDriver, false) => driver.executor().call_run(store, executor).await?,
             }),
             Some(Resource::Worker(worker)) => {
                 let workers = extension.dbdcx_runtime_task_execution().worker();

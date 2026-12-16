@@ -104,7 +104,7 @@ function create(message: Extract<ToInstance, { type: 'create' }>): number {
     const { create } = message;
     let resource: Resource;
     if ('kind' in create) {
-        const kind = create.kind === 'scalar' ? exports.scalarFunction : exports.tableFunction;
+        const kind = exports[`${create.kind}Function`];
         resource = new kind[create.resource === 'planner' ? 'Planner' : 'Executor'](create.bytes);
     } else {
         const name = create.resource === 'worker' ? 'Worker' : 'MorselGenerator';

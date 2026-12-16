@@ -1,6 +1,6 @@
-// The documents of the functions capability of dbdcx 0.1.0: `Metadata`, which the host writes, and `Description`, which
+// The documents of the functions capability of dbdcx 0.2.0-draft: `Metadata`, which the host writes, and `Description`, which
 // the extension writes. Their functions pass them as buffers (functions.wit). Types and values are Arrow.
-// Normative description: docs/contract/functions/v0.1.0.md
+// Base contract in docs/contract/functions/v0.1.0.md. Draft driver additions in README.md#federation-drivers.
 
 include "../runtime/runtime.fbs";
 
@@ -123,9 +123,20 @@ table Argument {
     data: ArgumentData;
 }
 
+/// Constant arguments of a federation driver. No positional or row-dependent arguments.
+table FederationMetadata {
+    /// Unique keys with text values. The executor receives only target properties.
+    properties: [Property];
+    /// Only for a planner describing a table. Other qualifiers are driver-specific properties.
+    table_name: string;
+    /// Original query for a raw SQL planner, or the final rendered query for an executor.
+    sql: string;
+}
+
 /// What the host tells the planner and the executor about one call of a function.
 table Metadata {
-    /// Selector of the implementation among the functions of its kind; may differ from the SQL name.
+    /// Selects a scalar or table function by its registered name, which can differ from its SQL name.
+    /// A component's sole federation driver needs no selector.
     name: string;
     /// In SQL order, including expanded variadic arguments.
     arguments: [Argument];
@@ -139,6 +150,10 @@ table Metadata {
     settings: [dbdcx.runtime.Setting];
     /// For an `executor` only: `Description.plan_data` of the call, unchanged. Absent if it had none.
     plan_data: [ubyte];
+    /// Only for a federation driver. The planner receives one source and its constant properties.
+    /// The executor receives the rendered SQL and target properties for a fragment that may combine several sources.
+    /// Both use this field in place of `arguments` and `scalar_arguments`.
+    federation: FederationMetadata;
 }
 
 root_type Metadata;
@@ -197,6 +212,18 @@ enum ProgressUnit : ubyte {
     Items,
 }
 
+/// How the host identifies the remote target and formats this source.
+table FederationDescription {
+    /// Name of the SQL dialect the host uses to render queries for this target.
+    dialect: string (required);
+    /// Unique names of properties shared by all sources of this target. May be empty.
+    target_properties: [string] (required);
+    /// Only for a table. Components are unquoted, and only the table component is required.
+    qualified_name: QualifiedName;
+    /// Only for a table. One native type per schema column, in order.
+    native_types: [string];
+}
+
 /// The result of `planner.describe`: what the host needs to plan one call of a function.
 table Description {
     /// Schema-only Arrow IPC stream of the output.
@@ -211,4 +238,6 @@ table Description {
     plan_data: [ubyte];
     /// What `report.progress` and `report.estimated-total` count.
     progress: ProgressUnit;
+    /// Only for a federation driver. Tells the host which sources can share a target and how to reference this source.
+    federation: FederationDescription;
 }

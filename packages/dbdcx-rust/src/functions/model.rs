@@ -80,6 +80,57 @@ impl InputDescriptor {
     }
 }
 
+/// Unquoted identifier components. Omit unused qualifiers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QualifiedName {
+    pub database: Option<String>,
+    pub schema: Option<String>,
+    pub table: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FederationDescription {
+    pub dialect: String,
+    pub target_properties: Vec<String>,
+    pub qualified_name: Option<QualifiedName>,
+    pub native_types: Vec<String>,
+}
+
+impl FederationDescription {
+    fn encode<'a>(&self, builder: &mut FlatBufferBuilder<'a>) -> flatbuffers::WIPOffset<fb::FederationDescription<'a>> {
+        let strings = |builder: &mut FlatBufferBuilder<'a>, strings: &[String]| {
+            let offsets: Vec<_> = strings.iter().map(|s| builder.create_string(s)).collect();
+            builder.create_vector(&offsets)
+        };
+        let dialect = Some(builder.create_string(&self.dialect));
+        let target_properties = Some(strings(builder, &self.target_properties));
+        let qualified_name = self.qualified_name.as_ref().map(|name| {
+            let database = name.database.as_ref().map(|s| builder.create_string(s));
+            let schema = name.schema.as_ref().map(|s| builder.create_string(s));
+            let table = Some(builder.create_string(&name.table));
+            fb::QualifiedName::create(
+                builder,
+                &fb::QualifiedNameArgs {
+                    database,
+                    schema,
+                    table,
+                },
+            )
+        });
+        let native_types =
+            (qualified_name.is_some() || !self.native_types.is_empty()).then(|| strings(builder, &self.native_types));
+        fb::FederationDescription::create(
+            builder,
+            &fb::FederationDescriptionArgs {
+                dialect,
+                target_properties,
+                qualified_name,
+                native_types,
+            },
+        )
+    }
+}
+
 /// The result of planning a call: the output schema, how each input is consumed, the metrics and plan data.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Description {
@@ -94,6 +145,8 @@ pub struct Description {
     /// is up to the extension. It may be cached with the plan and used in other runtimes of the same extension version: no
     /// handles or bindings.
     pub plan_data: Option<Vec<u8>>,
+    /// Required for drivers. Only tables have a qualified name and native column types.
+    pub federation: Option<FederationDescription>,
 }
 
 impl Description {
@@ -157,6 +210,7 @@ impl Description {
             Unit::Bytes => fb::ProgressUnit::Bytes,
             Unit::Items => fb::ProgressUnit::Items,
         };
+        let federation = self.federation.as_ref().map(|driver| driver.encode(&mut builder));
         let description = fb::Description::create(
             &mut builder,
             &fb::DescriptionArgs {
@@ -165,6 +219,7 @@ impl Description {
                 metrics: Some(metrics),
                 plan_data,
                 progress,
+                federation,
             },
         );
         builder.finish(description, None);
@@ -192,6 +247,31 @@ impl Metadata {
     /// E.g. for the state of a task, see [`parse`](Self::parse).
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// The source name when describing a remote table.
+    pub fn table_name(&self) -> Option<&str> {
+        self.root().federation()?.table_name()
+    }
+
+    /// The original raw SQL while planning, or the final SQL while executing.
+    pub fn sql(&self) -> Option<&str> {
+        self.root().federation()?.sql()
+    }
+
+    /// A constant driver property. The executor receives only target properties.
+    pub fn property(&self, key: &str) -> Option<&str> {
+        self.root()
+            .federation()?
+            .properties()?
+            .iter()
+            .find(|p| p.key() == key)?
+            .value()
+    }
+
+    /// The expected Arrow schema of the optimized fragment.
+    pub fn result_schema(&self) -> Option<&[u8]> {
+        self.root().result_schema().map(|schema| schema.bytes())
     }
 
     /// The selector of the implementation.

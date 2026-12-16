@@ -40,6 +40,11 @@ name = "integers"
 kind = "table"
 description = "The integers from 0 in batches of 4, each a morsel. Setting: `count`."
 
+[[functions]]
+name = "driver"
+kind = "federation_driver"
+description = "Sends the SQL of a fragment to a test server and forwards its Arrow result."
+
 [[examples]]
 title = "Double numbers"
 description = "Doubles a column."

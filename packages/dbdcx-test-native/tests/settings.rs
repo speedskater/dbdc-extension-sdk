@@ -44,3 +44,18 @@ fn string_arguments_are_checked() {
     let error = read(&[], &[("region", "eu")]).unwrap_err();
     assert!(error.contains("argument 1 is missing"), "{error}");
 }
+
+#[test]
+fn a_component_without_a_driver_rejects_federation_calls() {
+    use dbdcx_test_core::Create;
+    use dbdcx_test_core::functions::{Kind, driver_metadata};
+    let runtime = load("settings", RuntimeOptions::default());
+    let mut owner = runtime.instance().unwrap();
+    let metadata = driver_metadata(Some("t"), None, &[], false);
+    let handle = owner.create(Create::Planner(Kind::FederationDriver, metadata)).unwrap();
+    let error = owner.start(handle).unwrap_err();
+    assert!(
+        error.to_string().contains("no federation driver registered"),
+        "{error:?}"
+    );
+}

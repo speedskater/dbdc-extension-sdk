@@ -1,6 +1,4 @@
-//! The interfaces `scalar-function` and `table-function` of `spec/current/functions/functions.wit`, for every [`Extension`].
-//! Both have the same shape: a planner, and an executor that returns one task after the other. Dropping a resource cancels
-//! its call.
+//! The planner and executor of each function kind. Dropping a resource cancels its call.
 
 use std::cell::RefCell;
 use std::marker::PhantomData;
@@ -8,44 +6,59 @@ use std::rc::Rc;
 
 use super::model::Metadata;
 use super::tasks::{Scheduler, Slot};
-use super::{Extension, Registration};
+use super::{Extension, FunctionKind, Registration};
 use crate::bindings::dbdcx::functions::types::{Described, RunResult};
-use crate::bindings::exports::dbdcx::functions::{scalar_function, table_function};
+use crate::bindings::exports::dbdcx::functions::{federation_driver_function, scalar_function, table_function};
 use crate::runtime::Error;
 use crate::runtime::task::{Call, Progress};
 
 /// The metadata of a call and the function that it names.
-fn metadata<E: Extension, const SCALAR: bool>(bytes: Vec<u8>) -> Result<(&'static Registration, Metadata), Error> {
+fn metadata<E: Extension>(bytes: Vec<u8>, kind: FunctionKind) -> Result<(&'static Registration, Metadata), Error> {
     let metadata = Metadata::parse(bytes)?;
     let name = metadata.name();
-    let mut functions = E::functions().iter();
-    let function = functions.find(|function| function.name == name && function.scalar == SCALAR);
-    let function = function.ok_or_else(|| {
-        let kind = if SCALAR { "scalar" } else { "table" };
-        Error::new(format!("no {kind} function named {name:?}"))
-    })?;
+    let mut functions = E::functions().iter().filter(|function| function.kind == kind);
+    let function = if kind == FunctionKind::FederationDriver {
+        let driver = functions
+            .next()
+            .ok_or_else(|| Error::new("no federation driver registered"))?;
+        if functions.next().is_some() {
+            return Err(Error::new("multiple federation drivers registered"));
+        }
+        driver
+    } else {
+        functions.find(|function| function.name == name).ok_or_else(|| {
+            let kind = if kind == FunctionKind::Scalar {
+                "scalar"
+            } else {
+                "table"
+            };
+            Error::new(format!("no {kind} function named {name:?}"))
+        })?
+    };
     Ok((function, metadata))
 }
 
-pub struct Planner<E, const SCALAR: bool> {
+pub struct Planner<E> {
     /// Until `describe`
     metadata: RefCell<Vec<u8>>,
     call: Call<Vec<u8>>,
+    kind: FunctionKind,
     extension: PhantomData<fn() -> E>,
 }
 
-impl<E: Extension, const SCALAR: bool> Planner<E, SCALAR> {
-    fn create(metadata: Vec<u8>) -> Self {
+impl<E: Extension> Planner<E> {
+    fn create(metadata: Vec<u8>, kind: FunctionKind) -> Self {
         Self {
             metadata: RefCell::new(metadata),
             call: Call::default(),
+            kind,
             extension: PhantomData,
         }
     }
 
     fn start(&self) -> Described {
         described(self.call.start(|| {
-            let (function, metadata) = metadata::<E, SCALAR>(self.metadata.take())?;
+            let (function, metadata) = metadata::<E>(self.metadata.take(), self.kind)?;
             Ok(Box::pin(async move {
                 Ok((function.describe_call)(metadata).await?.encode())
             }))
@@ -65,27 +78,29 @@ fn described(progress: Progress<Vec<u8>>) -> Described {
     }
 }
 
-pub struct Executor<E, const SCALAR: bool> {
+pub struct Executor<E> {
     /// Until `run`
     metadata: RefCell<Vec<u8>>,
     call: Call<()>,
     slot: Rc<Slot>,
+    kind: FunctionKind,
     extension: PhantomData<fn() -> E>,
 }
 
-impl<E: Extension, const SCALAR: bool> Executor<E, SCALAR> {
-    fn create(metadata: Vec<u8>) -> Self {
+impl<E: Extension> Executor<E> {
+    fn create(metadata: Vec<u8>, kind: FunctionKind) -> Self {
         Self {
             metadata: RefCell::new(metadata),
             call: Call::default(),
             slot: Rc::default(),
+            kind,
             extension: PhantomData,
         }
     }
 
     fn start(&self) -> RunResult {
         self.result(self.call.start(|| {
-            let (function, metadata) = metadata::<E, SCALAR>(self.metadata.take())?;
+            let (function, metadata) = metadata::<E>(self.metadata.take(), self.kind)?;
             Ok((function.run)(metadata, Scheduler::new(self.slot.clone())))
         }))
     }
@@ -110,15 +125,15 @@ impl<E: Extension, const SCALAR: bool> Executor<E, SCALAR> {
 }
 
 macro_rules! export_kind {
-    ($interface:ident, $scalar:literal) => {
+    ($interface:ident, $kind:ident) => {
         impl<E: Extension> $interface::Guest for E {
-            type Planner = Planner<E, $scalar>;
-            type Executor = Executor<E, $scalar>;
+            type Planner = Planner<E>;
+            type Executor = Executor<E>;
         }
 
-        impl<E: Extension> $interface::GuestPlanner for Planner<E, $scalar> {
+        impl<E: Extension> $interface::GuestPlanner for Planner<E> {
             fn new(metadata: Vec<u8>) -> Self {
-                Self::create(metadata)
+                Self::create(metadata, FunctionKind::$kind)
             }
 
             fn describe(&self) -> Described {
@@ -130,9 +145,9 @@ macro_rules! export_kind {
             }
         }
 
-        impl<E: Extension> $interface::GuestExecutor for Executor<E, $scalar> {
+        impl<E: Extension> $interface::GuestExecutor for Executor<E> {
             fn new(metadata: Vec<u8>) -> Self {
-                Self::create(metadata)
+                Self::create(metadata, FunctionKind::$kind)
             }
 
             fn run(&self) -> RunResult {
@@ -146,5 +161,6 @@ macro_rules! export_kind {
     };
 }
 
-export_kind!(scalar_function, true);
-export_kind!(table_function, false);
+export_kind!(scalar_function, Scalar);
+export_kind!(table_function, Table);
+export_kind!(federation_driver_function, FederationDriver);

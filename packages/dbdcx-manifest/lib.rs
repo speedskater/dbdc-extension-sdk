@@ -49,10 +49,11 @@ pub struct Setting {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     Scalar,
     Table,
+    FederationDriver,
 }
 
 impl Kind {
@@ -60,6 +61,7 @@ impl Kind {
         match text {
             "scalar" => Some(Kind::Scalar),
             "table" => Some(Kind::Table),
+            "federation_driver" => Some(Kind::FederationDriver),
             _ => None,
         }
     }
@@ -68,6 +70,7 @@ impl Kind {
         match self {
             Kind::Scalar => FunctionKind::Scalar,
             Kind::Table => FunctionKind::Table,
+            Kind::FederationDriver => FunctionKind::FederationDriver,
         }
     }
 
@@ -75,6 +78,7 @@ impl Kind {
         match kind {
             FunctionKind::Scalar => Ok(Kind::Scalar),
             FunctionKind::Table => Ok(Kind::Table),
+            FunctionKind::FederationDriver => Ok(Kind::FederationDriver),
             other => bail!("unknown kind of function {}", other.0),
         }
     }
@@ -85,6 +89,7 @@ impl fmt::Display for Kind {
         f.write_str(match self {
             Kind::Scalar => "scalar",
             Kind::Table => "table",
+            Kind::FederationDriver => "federation_driver",
         })
     }
 }
@@ -105,7 +110,7 @@ pub struct Example {
     pub title: String,
     pub description: String,
     pub function: String,
-    /// The kind of the function, needed only if a scalar and a table function have its name
+    /// The kind of the function, needed only if several functions share its name
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<Kind>,
     pub statements: Vec<String>,
@@ -160,6 +165,9 @@ impl Manifest {
         let mut functions = HashSet::new();
         for function in &self.functions {
             identifier(&mut problems, "a function", &function.name);
+            if function.kind == Kind::FederationDriver && function.name != "driver" {
+                problems.push("the federation driver must be named driver".to_string());
+            }
             let name = format!("{} function {}", function.kind, function.name);
             text(
                 &mut problems,
@@ -215,7 +223,7 @@ impl Manifest {
         match (example.kind, kinds.as_slice()) {
             (Some(kind), kinds) if kinds.contains(&kind) => Ok(kind),
             (None, [kind]) => Ok(*kind),
-            (None, [_, _]) => bail!("{} is a scalar and a table function: name its kind", example.function),
+            (None, [_, _, ..]) => bail!("{} names several functions: name its kind", example.function),
             (Some(kind), _) => bail!("the manifest declares no {kind} function {}", example.function),
             (None, _) => bail!("the manifest declares no function {}", example.function),
         }
@@ -448,7 +456,9 @@ pub fn check_registrations(manifest: &Manifest, code: &[u8]) -> Result<()> {
                     .split_once(' ')
                     .and_then(|(kind, name)| Some((Kind::parse(kind)?, name)))
                     .with_context(|| format!("dbdcx-registered has the line {line:?}"))?;
-                registered.insert((kind, name.to_string()));
+                if !registered.insert((kind, name.to_string())) && kind == Kind::FederationDriver {
+                    bail!("multiple federation drivers registered");
+                }
             }
         }
     }
@@ -740,7 +750,7 @@ statements = ["SELECT 2"]
         let error = format!("{:#}", Manifest::parse(&invalid).unwrap_err());
         assert!(error.contains(r#"the name, "Sheets""#), "{error}");
         assert!(error.contains("the version"), "{error}");
-        assert!(error.contains("cell is a scalar and a table function"), "{error}");
+        assert!(error.contains("cell names several functions"), "{error}");
         // Names of extensions may have hyphens, those of functions and settings not
         assert!(Manifest::parse(&MANIFEST.replace(r#"name = "sheets""#, r#"name = "dbdcx-sheets""#)).is_ok());
         let error = format!(
@@ -748,6 +758,29 @@ statements = ["SELECT 2"]
             Manifest::parse(&MANIFEST.replace(r#"name = "read_sheet""#, r#"name = "read-sheet""#)).unwrap_err()
         );
         assert!(error.contains(r#"a function, "read-sheet""#), "{error}");
+    }
+
+    #[test]
+    fn only_one_driver_can_be_registered() -> Result<()> {
+        let driver = r#"
+[[functions]]
+name = "driver"
+kind = "federation_driver"
+description = "Executes remote SQL."
+"#;
+        let manifest = Manifest::parse(&format!("{MANIFEST}{driver}"))?;
+        let registrations = "table read_sheet\nscalar cell\ntable cell\nfederation_driver driver\n";
+        check_registrations(&manifest, &module(registrations))?;
+        let duplicate = module(&format!("{registrations}federation_driver driver\n"));
+        assert!(
+            check_registrations(&manifest, &duplicate)
+                .unwrap_err()
+                .to_string()
+                .contains("multiple federation drivers")
+        );
+        assert!(Manifest::parse(&format!("{MANIFEST}{driver}{driver}")).is_err());
+        assert!(Manifest::parse(&format!("{MANIFEST}{}", driver.replace("\"driver\"", "\"other\""))).is_err());
+        Ok(())
     }
 
     #[test]

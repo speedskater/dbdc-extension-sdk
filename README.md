@@ -1,7 +1,7 @@
 # dbdcx
 
-dbdcx is an SDK for WebAssembly extensions of a SQL engine: scalar and table functions today, further capabilities
-later. An extension is one WebAssembly component that native engines and browsers run. Its functions return one task
+dbdcx is an SDK for WebAssembly extensions of a SQL engine: scalar functions, table functions and federation
+drivers. An extension is one WebAssembly component that native engines and browsers run. Its functions return one task
 after the other, and the host decides how many workers each gets, on one thread or on many.
 
 ## An Extension
@@ -133,6 +133,42 @@ description = "Runs a query and returns its result."
 Larger examples are the extensions for [TPC-H](https://github.com/dbdcx/dbdcx-tpch),
 [Excel files](https://github.com/dbdcx/dbdcx-xlsx) and [Snowflake](https://github.com/dbdcx/snowflake).
 
+## Federation Drivers
+
+The `0.2.0-draft` contract adds [`federation-driver-function`](spec/current/functions/functions.wit).
+A component can register one driver alongside named scalar and table functions. The host selects the driver
+through its interface and ignores `Metadata.name`. The manifest uses a fixed name for the registration.
+
+```toml
+[[functions]]
+name = "driver"
+kind = "federation_driver"
+description = "Executes SQL on a remote database."
+```
+
+Implement the same two methods as a table function. Register the driver with
+[`DBDCX_FEDERATION_DRIVER(Driver)`](packages/dbdcx-test-extensions/cpp/simple.cc) in C++ or
+[`dbdcx::export! { federation_driver => Driver }`](packages/dbdcx-test-extensions/simple/src/lib.rs) in Rust.
+
+The SDK verifies the metadata FlatBuffer and dispatches the call. The host enforces the driver contract
+when building metadata, reading descriptions and scheduling tasks. Drivers interpret their own properties.
+
+1. The host calls `describe_call` for each source. Read constant properties with `metadata.property(key)`.
+   Exactly one of `metadata.table_name()` and `metadata.sql()` is present.
+2. Return an Arrow schema and set `Description.federation`. Supply the dialect and the names of all properties
+   needed to execute a query, e.g. `connection-url`. For a table, also supply its unquoted qualified name and
+   one native type per column in schema order. The host quotes the individual components. Omit unused qualifiers.
+3. The host can combine sources when the component, dialect and target property names and values match.
+   For example, it can join two tables with the same connection URL. Any remaining source properties must
+   already be reflected in the rendered SQL. A driver has no per-source plan data or table inputs.
+4. The host calls `run` once per fragment with fresh metadata. Read the rendered SQL from `metadata.sql()`,
+   the target properties with `metadata.property(key)` and the projected Arrow schema from `metadata.result_schema()`.
+   A task can run once or consume generated morsels. Emit one batch per Arrow stream with the expected aliases
+   and types.
+
+The [native tests](packages/dbdcx-test-native/tests/simple.rs) describe a table and a raw query, then supply
+the SQL of a join and check the Arrow result. The test server accepts SQL as the HTTP request body.
+
 ## How A Table Function Runs
 
 The host calls two functions of the extension: `describe` while it plans the query, and then `run`, which returns one
@@ -197,4 +233,4 @@ Experimental: the interfaces still change, and hosts and extensions have to be u
 - The SDKs for Rust and C++ and two test hosts work, on Wasmtime and in browsers. They are no production hosts.
 - An extension is a WebAssembly component, and every instance has a memory of its own (see
   [packaging](docs/design/packaging.md) and [concurrency](docs/design/concurrency.md)).
-- Still missing: the manifest of extensions and its tools, CMake files for the C++ SDK, and SDKs for other languages.
+- Still missing: CMake files for the C++ SDK and SDKs for other languages.

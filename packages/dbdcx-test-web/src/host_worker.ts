@@ -78,6 +78,10 @@ const scenarios: Record<string, (args: never) => Promise<unknown>> = {
         });
     },
 
+    runDriver(args: ExtensionArgs) {
+        return withEngine(args, engine => host.runDriver(engine));
+    },
+
     cancelHttpWait(args: ExtensionArgs) {
         return withEngine(args, engine => host.cancelHttpWait(engine));
     },
